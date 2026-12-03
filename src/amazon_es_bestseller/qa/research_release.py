@@ -266,6 +266,8 @@ def require_source_review(records, payload):
     accepted = {}
     for row, packet in zip(records, source_requests(records), strict=True):
         asin = row["asin"]
+        if row["source_record"].get("research_ai_admission_mode") == "SIMULATION":
+            raise ValueError(f"RESEARCH_SIMULATION_CANNOT_RELEASE:{asin}")
         proof = reviews.get(asin) or {}
         if proof.get("decision") not in {"PASS", "PARTIAL"} or not text(proof.get("reviewer")):
             raise ValueError(f"RESEARCH_SOURCE_REVIEW_REQUIRED:{asin}")

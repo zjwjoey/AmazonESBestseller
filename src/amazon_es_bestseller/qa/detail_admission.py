@@ -108,9 +108,10 @@ def evidence_from_run(directory, asins):
                    "html_sha256": hashlib.sha256(html.read_bytes()).hexdigest()}
 
 
-def _saved_page(asin, evidence, candidate):
+def _saved_page(asin, evidence, candidate, *, raw=None):
     path = Path(text(evidence.get("html_path") or evidence.get("path")))
-    raw = path.read_bytes()
+    if raw is None:
+        raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if digest != text(evidence.get("html_sha256") or evidence.get("sha256")).lower():
         raise ValueError("HTML_HASH_CHANGED")
@@ -208,8 +209,41 @@ def _assess(asin, candidate, product, evidence, receipt):
     return result
 
 
+def _assess_ai(asin, candidate, product, evidence, review, mode):
+    from .admission_verifier import AIReceipt
+    from .research_release import file_sha256
+    from ..research_ai.schemas import ADMITTED as AI_ADMITTED, HOLD, PENDING
+
+    if review is None:
+        return {"status": PENDING if product or evidence else "UNSTARTED",
+                "has_saved_html": bool(evidence), "reason": "AI_REVIEW_REQUIRED"}
+    result = {"status": PENDING, "reason": review.get("error") or "AI_REVIEW_REQUIRED",
+              "has_saved_html": bool(evidence), "ai_extracted": product is not None}
+    receipt = review.get("receipt")
+    if not isinstance(receipt, AIReceipt):
+        return {**result, "status": review.get("stage") or PENDING}
+    try:
+        bound = (receipt.asin == asin and receipt.provider_mode == mode and product and evidence
+                 and receipt.candidate_sha256 == fingerprint(candidate)
+                 and receipt.record_sha256 == fingerprint(product)
+                 and receipt.html_sha256 == evidence["html_sha256"]
+                 == file_sha256(Path(evidence["html_path"])))
+    except (KeyError, OSError):
+        bound = False
+    if not bound:
+        return {**result, "status": "EVIDENCE_REVIEW", "reason": "AI_RECEIPT_REBIND_FAILED"}
+    decision = receipt.decision
+    if decision in AI_ADMITTED and receipt.accepted_product is None:
+        return {**result, "reason": "AI_DERIVATION_REQUIRED"}
+    if decision == HOLD and len(receipt.votes) != 2:
+        return {**result, "reason": "AI_INDEPENDENT_HOLD_REQUIRED"}
+    return {**result, "status": decision, "reason": receipt.reason,
+            "html_sha256": receipt.html_sha256, "packet_sha256": receipt.packet_sha256,
+            "accepted_product": receipt.accepted_product}
+
+
 def build_admission(candidates, products, evidence, reviews, *, target, window, plan_rows=(),
-                    allow_network=True):
+                    allow_network=True, ai_reviews=None, ai_mode=None):
     """Compute quotas and the next bounded slice without modifying source data or fetching pages."""
     if not (1 <= target <= len(candidates) and window >= 1):
         raise ValueError("DETAIL_ADMISSION_INVALID_TARGET_OR_WINDOW")
@@ -217,8 +251,19 @@ def build_admission(candidates, products, evidence, reviews, *, target, window, 
     product_index = indexed(products, "products")
     evidence_index = indexed(evidence, "evidence")
     plan = indexed(list(plan_rows), "detail_plan")
-    if set(product_index) - pool.keys() or set(evidence_index) - pool.keys() or set(reviews) - pool.keys():
+    if (set(product_index) - pool.keys() or set(evidence_index) - pool.keys()
+            or set(reviews) - pool.keys() or set(ai_reviews or {}) - pool.keys()):
         raise ValueError("DETAIL_ADMISSION_INPUT_OUTSIDE_FROZEN_POOL")
+    admitted = ADMITTED
+    ineligible = FINAL_INELIGIBLE
+    review_pending = REVIEW_PENDING
+    if ai_reviews is not None:
+        from ..research_ai.schemas import ADMITTED as AI_ADMITTED, HOLD, PENDING, UNCERTAIN
+        if reviews or ai_mode not in {"SIMULATION", "AI_SOURCE_ADMISSION"}:
+            raise ValueError("AI_ADMISSION_CANNOT_MIX_AUTHORITIES")
+        admitted = admitted | AI_ADMITTED
+        ineligible = ineligible | {HOLD}
+        review_pending = review_pending | {PENDING, UNCERTAIN}
     quotas = Counter(category_key(row) for row in candidates[:target])
     grouped = defaultdict(list)
     rows = []
@@ -227,8 +272,12 @@ def build_admission(candidates, products, evidence, reviews, *, target, window, 
         key = category_key(candidate)
         if product_asin(candidate.get("product_url")) != asin:
             raise ValueError(f"DETAIL_ADMISSION_CANDIDATE_URL:{asin}")
-        outcome = _assess(asin, candidate, product_index.get(asin), evidence_index.get(asin),
-                          reviews.get(asin))
+        if ai_reviews is None:
+            outcome = _assess(asin, candidate, product_index.get(asin), evidence_index.get(asin),
+                              reviews.get(asin))
+        else:
+            outcome = _assess_ai(asin, candidate, product_index.get(asin), evidence_index.get(asin),
+                                 ai_reviews.get(asin), ai_mode)
         row = {"asin": asin, "category": list(key), "tier": "primary" if number <= target else "reserve",
                "candidate_binding": fingerprint(candidate), **outcome}
         grouped[key].append(row)
@@ -239,29 +288,30 @@ def build_admission(candidates, products, evidence, reviews, *, target, window, 
     for key, quota in quotas.items():
         primary = grouped[key][:quota]
         reserve = grouped[key][quota:]
-        active_primary = [row for row in primary if row["status"] not in FINAL_INELIGIBLE]
-        unresolved_primary = [row for row in active_primary if row["status"] not in ADMITTED]
+        active_primary = [row for row in primary if row["status"] not in ineligible]
+        unresolved_primary = [row for row in active_primary if row["status"] not in admitted]
         vacancy = quota - len(active_primary)
-        replacement = [row for row in reserve if row["status"] not in FINAL_INELIGIBLE]
+        replacement = [row for row in reserve if row["status"] not in ineligible]
         # Review already saved pages before filling remaining vacancies by cold acquisition.
-        replacement.sort(key=lambda row: (row["status"] not in ADMITTED, not row["has_saved_html"]))
+        replacement.sort(key=lambda row: (row["status"] not in admitted, not row["has_saved_html"],
+            ai_reviews is not None and plan.get(row["asin"], {}).get("detail_action") not in LOCAL_ACTIONS))
         active = active_primary + replacement[:vacancy]
-        chosen = [row for row in active if row["status"] in ADMITTED]
+        chosen = [row for row in active if row["status"] in admitted]
         for row in chosen:
             row["selected"] = True
             selected_products.append(row["accepted_product"])
         # Unresolved primaries always enter ahead of reserve within their category.
-        vacancies = [row for row in primary if row["status"] in FINAL_INELIGIBLE]
+        vacancies = [row for row in primary if row["status"] in ineligible]
         for row, replaced in zip(replacement[:vacancy], vacancies):
             row["replaces_asin"] = replaced["asin"]
         choices[key] = unresolved_primary + [row for row in replacement[:vacancy]
-                                              if row["status"] not in ADMITTED]
+                                              if row["status"] not in admitted]
         categories.append({"category": list(key), "target": quota, "admitted": len(chosen),
                            "active": len(active), "primary_unresolved": len(unresolved_primary),
                            "reserve_slots": vacancy, "unallocated": quota - len(active)})
 
     queued = {row["asin"] for choice in choices.values() for row in choice
-              if row["status"] in REVIEW_PENDING}
+              if row["status"] in review_pending}
     dispatch = []
     unavailable_plan = []
     access_paused = []
@@ -289,7 +339,7 @@ def build_admission(candidates, products, evidence, reviews, *, target, window, 
     for row in rows:
         row.pop("accepted_product", None)
     return {"target": target, "window": window, "html_indexed": len(evidence_index),
-            "extracted": sum("source_request" in row for row in rows),
+            "extracted": sum("source_request" in row or row.get("ai_extracted") is True for row in rows),
             "admitted": len(selected_products), "shortfall": target - len(selected_products),
             "complete": len(selected_products) == target,
             "status_counts": dict(Counter(row["status"] for row in rows)),

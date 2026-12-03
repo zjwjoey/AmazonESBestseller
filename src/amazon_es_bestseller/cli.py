@@ -604,20 +604,34 @@ def cmd_detail_run(args, parser: argparse.ArgumentParser) -> None:
                if row.get("detail_action") in NETWORK_ACTIONS]
     if args.offline and pending:
         parser.error("detail-run --offline 发现 %d 个网络动作；计划未执行且不会访问 Amazon" % len(pending))
+    options = {}
+    if args.ai_review_config:
+        from .research_ai.runner import DetailResearchGate
+        try:
+            options["research_gate"] = DetailResearchGate.from_config(
+                args.ai_review_config, plan, offline=bool(args.offline), authorized=args.ai_authorize_paid)
+        except (ValueError, OSError, TypeError) as exc:
+            parser.error(str(exc))
+        parser_version = "v2"
+    elif args.ai_authorize_paid:
+        parser.error("--ai-authorize-paid 需要 --ai-review-config")
     if not pending:
         result = execute_detail_plan(plan, None, args.out_dir, offline=True,
                                      saved_html=args.html_dir or None,
-                                     parser_version=parser_version)
+                                     parser_version=parser_version, **options)
     else:
         with BrowserSession(headless=not args.headful,
                             profile_dir=args.profile_dir or None) as session:
             result = execute_detail_plan(plan, session, args.out_dir, offline=bool(args.offline),
                                          saved_html=args.html_dir or None,
-                                         parser_version=parser_version)
+                                         parser_version=parser_version, **options)
     print("detail run %s：取得详情 %d，未完成 %d，计划网络动作 %d → %s" %
           (result.get("execution_status", "UNKNOWN"), result.get("completed_count", 0),
            result.get("incomplete_count", 0), result["requested_count"],
            Path(args.out_dir) / "detail_execution_manifest.json"))
+    if options:
+        print("西语审核报告 →", Path(args.out_dir) / "detail_runs" / result["run_id"]
+              / "research_gate" / "gate_report.json")
 
 
 def _batch_countdown(seconds: int, category_name: str) -> None:
@@ -1833,6 +1847,8 @@ def build_parser() -> argparse.ArgumentParser:
     admission.set_defaults(func=cmd_detail_admission)
 
     dr = sub.add_parser("detail-run", help="按已保存的 detail plan 执行明确网络动作")
+    dr.add_argument("--ai-review-config", default="", help="独立西语 AI 审核配置，缺省不启用")
+    dr.add_argument("--ai-authorize-paid", action="store_true", help="明确授权已配置价格卡与预算的审核调用")
     dr.add_argument("--plan", required=True, help="detail_plan.json 或包含 records 的 JSON")
     dr.add_argument("--out-dir", required=True)
     dr.add_argument("--headful", action="store_true")

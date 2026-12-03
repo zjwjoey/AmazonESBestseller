@@ -517,9 +517,11 @@ def _product_description_raw(soup, asin: str) -> str:
                      "#bookDescription_feature_div", "#pqv-description"):
         for node in soup.select(selector):
             value = _evidence_text(node, allow_expanders=True, exclude=other_content)
-            value = heading.sub("", value).strip()
-            if value:
-                return value
+            body = heading.sub("", value).strip()
+            if body:
+                # The primary description may contain a source-authored
+                # heading. Quick-view adds repeat UI labels outside its prose.
+                return body if selector == "#pqv-description" else value
     return ""
 
 
@@ -984,10 +986,11 @@ def _resolve_page_identity(asin: str, html: str, final_url: str, record: dict | 
     return identity
 
 
-def reparse_saved_details(html_dirs, state, asins=None, *, parser_version: str = "v1") -> list[dict]:
+def reparse_saved_details(html_dirs, state, asins=None, *, parser_version: str = "v1",
+                          research_captures=None) -> list[dict]:
     """Offline reparse saved detail HTML; first valid directory wins per ASIN."""
     from pathlib import Path
-    from .runtime_io import read_text
+    from .runtime_io import read_bytes, read_text
     roots = [Path(html_dirs)] if isinstance(html_dirs, (str, Path)) else [Path(p) for p in (html_dirs or [])]
     wanted = {str(a).strip().upper() for a in (asins or []) if str(a).strip()}
     out = []
@@ -1003,7 +1006,12 @@ def reparse_saved_details(html_dirs, state, asins=None, *, parser_version: str =
             if _ASIN_RE.fullmatch(asin) and ((wanted and asin not in wanted) or asin in seen_asins):
                 continue
             try:
-                html = read_text(path)
+                raw = None
+                if research_captures is None:
+                    html = read_text(path)
+                else:
+                    raw = read_bytes(path)
+                    html = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             except UnicodeError:
                 continue
             if not _ASIN_RE.fullmatch(asin):
@@ -1039,6 +1047,9 @@ def reparse_saved_details(html_dirs, state, asins=None, *, parser_version: str =
                         "identity_status_code": identity["identity_status"],
                         "identity_evidence": identity["identity_evidence"]})
             out.append(rec)
+            if research_captures is not None:
+                from ..research_ai.evidence import capture_reference
+                research_captures[asin] = capture_reference(path, raw=raw, metadata=meta, legacy=True)
             seen_asins.add(asin)
     if out:
         state.update(out)
@@ -1156,7 +1167,8 @@ def collect_details(asins: List[str], session, out_dir: str, on_progress=None,
                     execution_context: Optional[dict] = None,
                     write_summary: bool = True,
                     details_output_path: Optional[str] = None,
-                    parser_version: str = "v1", checkpoint_root=None) -> List[dict]:
+                    parser_version: str = "v1", checkpoint_root=None,
+                    capture_research_evidence: bool = False) -> List[dict]:
     """串行采集详情页：原始 HTML 落盘 html/<asin>.html + 结果 details.json。
 
     访问纪律（extract_details.js 语义）：goto → wait_for_product_page →
@@ -1251,6 +1263,10 @@ def collect_details(asins: List[str], session, out_dir: str, on_progress=None,
                               str(enriched["final_url"]), re.I)
             if match:
                 enriched.setdefault("resolved_asin", match.group(1).upper())
+        if capture_research_evidence and enriched.get("status") == "success":
+            from ..research_ai.evidence import capture_reference
+            enriched["research_capture"] = capture_reference(
+                os.path.join(html_dir, asin + ".html"), legacy=enriched.get("source") == "cache")
         write_checkpoint(checkpoint_dir, asin, enriched)
 
     def product_not_found(asin, meta, source):

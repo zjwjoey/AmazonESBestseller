@@ -56,6 +56,21 @@ def read_json(path, default=None):
     return json.loads(text)
 
 
+def read_bytes(path):
+    """Apply the repository's sharing policy to content addressed evidence."""
+    path = Path(path)
+    def read():
+        try:
+            return path.read_bytes()
+        except PermissionError as error:
+            if os.name == 'nt' and getattr(error, 'winerror', None) is None:
+                code = _windows_read_error(path)
+                if code in {32, 33}:
+                    error.winerror = code
+            raise
+    return _retry(read)
+
+
 def _windows_read_error(path):
     import ctypes
     from ctypes import wintypes
@@ -72,8 +87,11 @@ def _windows_read_error(path):
 
 
 def atomic_json(path, value, *, sort_keys=False):
+    atomic_text(path, json.dumps(value, ensure_ascii=False, indent=2, sort_keys=sort_keys))
+
+
+def atomic_text(path, payload):
     path = Path(path)
-    payload = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=sort_keys)
     path.parent.mkdir(parents=True, exist_ok=True)
     # mkstemp includes process-safe random uniqueness, even across independent
     # writers with the same thread ID. Close the handle before Windows replace.

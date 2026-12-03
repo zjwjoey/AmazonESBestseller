@@ -62,6 +62,21 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _require_eligible_source_languages(production_input, selected, language):
+    """Keep AI-simulated or mixed-language rows out of a Spanish translation batch."""
+    ids = {row["asin"] for row in selected}
+    chosen = language.lower().split("-")[0].upper()
+    for row in production_input["records"]:
+        if row["asin"] not in ids:
+            continue
+        source = row["source_record"]
+        if source.get("research_ai_admission_mode") == "SIMULATION":
+            raise SystemExit(f"PRODUCTION_TRANSLATION_SIMULATION_INPUT:{row['asin']}")
+        declared = set((source.get("research_ai_source_languages") or {}).values()) - {"UNKNOWN"}
+        if declared - {chosen}:
+            raise SystemExit(f"PRODUCTION_TRANSLATION_SOURCE_LANGUAGE_REVIEW:{row['asin']}")
+
+
 def _selected_records(records: list[dict[str, Any]], args: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     asin_filter: set[str] = set()
     if args.asin_list:
@@ -196,6 +211,7 @@ def run_translation_production(args: Any, *, load_products: Callable[[str], list
                 and str(config.get('provider_mode') or 'fake').strip().lower() == 'qwen-mt'):
             raise SystemExit('OFFLINE_TRANSLATION_BLOCKED: Qwen translation is disabled by --offline')
         records, selection = _selected_records(list(preclean_records), args)
+        _require_eligible_source_languages(production_input, records, str(config.get("source_language") or "es"))
         service = _service(run_dir, config, args)
         if stage == 'plan' or args.dry_run:
             plan = _plan(service, records, config, production_input, selection)

@@ -103,7 +103,7 @@ def _write_identity_queue(root: Path, rows: list[dict]) -> None:
 
 def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Callable = collect_details,
                         checkpoint_root=None, saved_html=None, offline: bool = False,
-                        parser_version: str = "v1") -> dict:
+                        parser_version: str = "v1", research_gate=None) -> dict:
     """Execute a validated plan and atomically merge its delta into state."""
     if isinstance(plan, list):
         plan = {"records": plan,
@@ -154,6 +154,8 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
     reparse_rows: list[dict] = []
     verify_rows: list[dict] = []
     reuse_replays = {}
+    research_captures = {}
+    capture_options = {"research_captures": research_captures} if research_gate else {}
     for row in records:
         action = str(row.get("detail_action") or "")
         asin = _asin(row)
@@ -170,7 +172,7 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
                 reuse_asins = [_asin(r) for r in records if r.get("detail_action") == "REUSE_VALID_CACHE"
                     and str(saved_html or r.get("saved_html_dir") or (root / "html")) == replay_key]
                 reparsed = reparse_saved_details(html_root, state, asins=reuse_asins,
-                                                parser_version=parser_version)
+                                                parser_version=parser_version, **capture_options)
                 reuse_replays[replay_key] = {r["asin"]: r for r in reparsed}
             # Contradictory/unreadable evidence must not be hidden by an older
             # state record. Missing data stays pending without issuing a request.
@@ -219,7 +221,7 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
         for html_root, group in grouped_reparse.values():
             reparsed = reparse_saved_details(
                 html_root, state, asins=[_asin(row) for row in group],
-                parser_version=parser_version)
+                parser_version=parser_version, **capture_options)
             reparsed_by_asin.update({str(row.get("asin") or "").upper(): row for row in reparsed})
         for row in reparse_rows:
             asin = _asin(row)
@@ -256,10 +258,11 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
         if offline:
             raise ValueError("offline detail execution contains network actions")
         try:
+            audit_options = {"capture_research_evidence": True} if research_gate else {}
             details = _call_collector(collector, [_asin(row) for row in pending], session, root,
                                 request_urls=request_urls, execution_context=context,
                                 write_summary=False, parser_version=parser_version,
-                                checkpoint_root=checkpoint_dir)
+                                checkpoint_root=checkpoint_dir, **audit_options)
         except AccessStopError as exc:
             access_stop = str(exc)
 
@@ -324,6 +327,8 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
             directory = saved_html or row.get("saved_html_dir") or (root / "html")
             if isinstance(directory, (str, Path)):
                 outcome["research_saved_html_dir"] = str(Path(directory).resolve())
+    if research_gate:
+        _attach_research_captures(outcomes, research_captures, checkpoint_dir, root)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "_" + uuid.uuid4().hex[:8]
     run_root = root / "detail_runs" / run_id
     completed_count = sum(str(row.get("status") or "").upper() in {
@@ -341,6 +346,14 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
     _atomic_json(root / "latest_detail_run.json", {"run_id": run_id,
                                                      "path": str(run_root.relative_to(root))})
     _atomic_json(root / "detail_execution_manifest.json", manifest)
+    if research_gate:
+        try:
+            research_gate(manifest, {row["asin"]: row for row in details_full}, run_root)
+        except Exception as exc:
+            _atomic_json(run_root / "research_gate_error.json",
+                         {"status": "INCOMPLETE", "error_type": type(exc).__name__})
+            if not access_stop:
+                raise
     if access_stop:
         raise AccessStopError(access_stop)
     return {"snapshot_id": manifest["snapshot_id"], "records": outcomes, "details": details,
@@ -348,3 +361,32 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
             "access_stop": access_stop, "run_id": run_id, "state_record_count": len(details_full),
             "execution_status": execution_status, "completed_count": completed_count,
             "incomplete_count": len(outcomes) - completed_count}
+
+
+def _attach_research_captures(outcomes, captures, checkpoint_dir, root):
+    from ..research_ai.evidence import capture_reference
+
+    for outcome in outcomes:
+        if outcome["status"].upper() not in {"SUCCESS", "REUSED", "ALREADY_SUCCESS"}:
+            continue
+        asin = _asin(outcome)
+        capture = captures.get(asin)
+        if not capture and outcome["action"] in NETWORK_ACTIONS:
+            checkpoint = read_checkpoint(checkpoint_dir, asin) or {}
+            capture = checkpoint.get("research_capture")
+            if not capture and outcome["status"].upper() == "SUCCESS":
+                path = root / "html" / f"{asin}.html"
+                if path.is_file():
+                    try:
+                        capture = capture_reference(path)
+                    except (OSError, ValueError):
+                        pass
+        if not capture and outcome.get("saved_html_path") and outcome.get("html_sha256"):
+            try:
+                capture = capture_reference(outcome["saved_html_path"], legacy=True)
+                if capture["html_sha256"] != outcome["html_sha256"]:
+                    capture = None
+            except (OSError, ValueError):
+                capture = None
+        if capture:
+            outcome["research_capture"] = capture
