@@ -29,12 +29,12 @@ def _git_sha() -> str:
     try:
         root = Path(__file__).resolve().parents[3]
         checkout = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root,
-                                  check=True, capture_output=True, text=True).stdout.strip()
+                                  check=True, capture_output=True, encoding="utf-8").stdout.strip()
         if Path(checkout).resolve() != root:
             return ""
         return subprocess.run(["git", "rev-parse", "HEAD"], check=True,
-                              cwd=root, capture_output=True, text=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+                              cwd=root, capture_output=True, encoding="utf-8").stdout.strip()
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
         return ""
 
 
