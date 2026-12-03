@@ -42,7 +42,7 @@ def save_page(root, asin, *, title="Caja para guardar objetos",
               bullets="Para guardar objetos de uso diario.", extra="", aplus="", selected=""):
     root.mkdir(parents=True, exist_ok=True)
     url = candidate(asin)["product_url"]
-    variant = f'<div id="variation_size_name"><span class="selection selected">{selected}</span></div>' if selected else ""
+    variant = f'<div id="variation_name"><span class="selection">{selected}</span></div>' if selected else ""
     page = root / f"{asin}.html"
     page.write_text(f"""<meta charset="utf-8"><link rel="canonical" href="{url}">
     <input id="ASIN" value="{asin}"><script>{{"currentAsin":"{asin}"}}</script>
@@ -182,6 +182,17 @@ def test_html_change_and_identity_are_hard_blocks(tmp_path):
         build_packet(asin, rec, capture, candidate(asin))
     with pytest.raises(ValueError, match="SAVED_PAGE_IDENTITY"):
         build_packet(asin, rec, capture_reference(p), candidate(asin))
+
+
+def test_selected_dom_option_is_bound_to_current_child(tmp_path):
+    asin = "T000000081"
+    rec, capture = material(tmp_path, asin, selected="Rojo")
+    p = build_packet(asin, rec, capture, candidate(asin))
+    assert p["variation_evidence"]["selected_raw"] == "Rojo"
+    assert vote_check(p, make_vote(p))["decision"] == "AI_PASS"
+    p = build_packet(asin, {**rec, "selected_variation_raw": "Azul"}, capture, candidate(asin))
+    with pytest.raises(ValueError, match="VARIATION_NOT_BOUND"):
+        vote_check(p, make_vote(p))
 
 
 def test_current_page_gap_and_english_metadata(tmp_path):

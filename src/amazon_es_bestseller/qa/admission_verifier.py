@@ -158,20 +158,23 @@ def _obligations_proven(packet, vote):
 
 
 def _has_evidence(field, raw, packet, sections, refs):
-    evidence = [sections[ref["evidence_id"]]["source_text"] for ref in refs]
     if not any(plain(ref["quote"]) in plain(raw) for ref in refs):
         return False
     # Beware treating a quick-view or comparison paragraph as a current
     # description because just its first sentence matches the main product.
-    if field in {TITLE, VARIANT, FIELDS[2], FIELDS[3], APLUS}:
-        # Use the full set of current scopes for this field. Separate DOM
-        # fragments may have been joined by the parser across adjacent blocks.
-        evidence = [sections[e]["source_text"] for e in packet["current_scopes"].get(field, [])]
-        haystack = " ".join(evidence)
-        ignored = "Descripción del producto "
-        return all(plain(line).removeprefix(ignored) in haystack
-                   for line in raw.splitlines() if plain(line))
-    return bool(evidence)
+    # Use the full set of current scopes for this field. Separate DOM
+    # fragments may have been joined by the parser across adjacent blocks.
+    evidence = [sections[e]["source_text"] for e in packet["current_scopes"].get(field, [])]
+    haystack = " ".join(evidence)
+    if field == FIELDS[4]:
+        # The normalizer inserts a colon between labels and values even when
+        # the HTML put those parts in separate columns.
+        haystack = plain(haystack.replace(":", ""))
+        return all(plain(line.replace(":", "")) in haystack for line in raw.splitlines() if plain(line))
+    if field == VARIANT:
+        return all(plain(piece) in haystack for piece in raw.split(" / ") if plain(piece))
+    ignored = "Descripción del producto "
+    return all(plain(line).removeprefix(ignored) in haystack for line in raw.splitlines() if plain(line))
 
 
 def verify_vote(raw, packet, *, model, actual_model, expected_model):
@@ -201,8 +204,9 @@ def verify_vote(raw, packet, *, model, actual_model, expected_model):
             or set(data["reviewed_evidence_ids"]) != sections.keys()):
         raise ValueError("AI_APPROVAL_INCOMPLETE_IDENTITY_VARIATION_OR_COVERAGE")
     variation = packet["variation_evidence"]
+    has_option_set = variation["count"] > 1 or bool(variation["dimensions"])
     if (variation.get("source_changed") or
-            (variation["count"] > 1 and (not variation["selected_raw"] or variation["current_asin"] != packet["asin"]))):
+            (has_option_set and (not variation["selected_raw"] or variation["current_asin"] != packet["asin"]))):
         raise ValueError("AI_SELECTED_VARIATION_NOT_BOUND")
     if packet["parser_gaps"]:
         raise ValueError("AI_PARSER_MISSED")

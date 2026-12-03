@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from ..collection import detail
 from ..qa.detail_admission import EMPTY_CONTENT, _saved_page, gap_candidates
@@ -19,6 +19,7 @@ TITLE, VARIANT, DESCRIPTION, BULLETS, DETAILS, APLUS = FIELDS
 _ROOTS = {
     "productTitle": TITLE, "title_feature_div": TITLE,
     "twister": VARIANT, "twister_feature_div": VARIANT, "inline-twister": VARIANT,
+    "twister-plus-name-feature": VARIANT,
     "variation_size_name": VARIANT, "variation_color_name": VARIANT,
     "productDescription": DESCRIPTION, "productDescription_feature_div": DESCRIPTION,
     "bookDescription_feature_div": DESCRIPTION, "pqv-description": DESCRIPTION,
@@ -68,10 +69,12 @@ def language(value, declared=""):
 
 def _area(node):
     node_id = node.get("id", "")
-    label = " ".join([node_id, *node.get("class", [])])
+    classes = node.get("class", [])
+    label = " ".join([node_id, *classes])
     if node_id in _ROOTS:
         return _ROOTS[node_id]
-    if node_id.startswith(("variation_", "inline-twister-")):
+    if (node_id.startswith(("variation_", "inline-twister-", "native_dropdown_selected_"))
+            or "twister-plus-buying-options-price-data" in classes):
         return VARIANT
     if _RECOMMENDED.search(label):
         return APLUS
@@ -86,6 +89,7 @@ def _context(node, root, asin, parent, field):
     marker = []
     declared = ""
     safety = False
+    selected_option = False
     for ancestor in chain:
         node_id = ancestor.get("id", "")
         classes = ancestor.get("class", [])
@@ -98,6 +102,8 @@ def _context(node, root, asin, parent, field):
                 explicit_owner = value
         if _SAFETY_BLOCK.search(node_id):
             safety = True
+        if ancestor.name == "option" and (ancestor.has_attr("selected") or "dropdownSelect" in classes):
+            selected_option = True
     text = " ".join(marker).lower()
     if "comparison" in text or "compara" in text:
         owner = "COMPARISON"
@@ -111,7 +117,7 @@ def _context(node, root, asin, parent, field):
     elif "pqv-" in text or field == APLUS:
         owner = "UNKNOWN"
     elif field == VARIANT and not (
-            "selected" in text or root.get("id", "").endswith(("-selection", "_selection"))):
+            selected_option or re.search(r"\b(?:selected|selection)\b", text)):
         owner = "UNKNOWN"
     else:
         owner = "CURRENT_PRODUCT"
@@ -131,10 +137,20 @@ def _sections(html, asin, parent):
              if (field := _area(n))}
     evidence = []
     active = None
-    for content in soup.find_all(string=True):
-        if not content.strip() or type(content).__name__ in {"Comment", "Declaration", "Doctype"}:
+    for element in soup.descendants:
+        if isinstance(element, NavigableString):
+            if type(element).__name__ in {"Comment", "Declaration", "Doctype"}:
+                continue
+            content, node = str(element), element.parent
+        elif isinstance(element, Tag) and element.name == "img":
+            swatch = element.find_parent("span", class_="a-button-selected")
+            if swatch is None or swatch.select_one(".swatch-title-text-display") is not None:
+                continue
+            content, node = str(element.get("alt") or ""), element
+        else:
             continue
-        node = content.parent
+        if not content.strip():
+            continue
         root_match = next((roots[id(n)] for n in (node, *node.parents) if id(n) in roots), None)
         if root_match is None:
             continue
