@@ -19,6 +19,8 @@ from amazon_es_bestseller.multisource.storage import read_sealed
 def test_fault_isolation_and_shared_writer_stop_in_real_windows(tmp_path, monkeypatch, failure):
     plan, auth = setup_scope(tmp_path)
     store = RunStore(auth['store_root'])
+    reservations_at_fault = []
+    dispatched = []
     try:
         store.begin_run(plan, started_at=NOW.isoformat())
         work = [({**s, 'collection_category_key': 'TEST_ONLY'},s['actual_source_url']) for s in plan['sources'][:3]]
@@ -33,7 +35,9 @@ def test_fault_isolation_and_shared_writer_stop_in_real_windows(tmp_path, monkey
                 return result
             monkeypatch.setattr(ThreeWindowTransport,'open',open_with_timeout)
         if failure == 'journal':
-            def fail_write(*args,**kwargs):raise PermissionError('TEST_ONLY shared response writer unavailable')
+            def fail_write(*args,**kwargs):
+                reservations_at_fault.extend(row['request_id'] for row in store.requests(plan['run_id']))
+                raise PermissionError('TEST_ONLY shared response writer unavailable')
             monkeypatch.setattr(store,'save_response',fail_write)
         queue = ParallelPageLedger(tmp_path/'queue.sqlite',run_id='TEST_ONLY',original_plan_sha256='hash',
                                    deadline=time.time()+180,page_budget=10)
@@ -45,7 +49,13 @@ def test_fault_isolation_and_shared_writer_stop_in_real_windows(tmp_path, monkey
             async def wait_for_shared_stop(_delay, stop):
                 await asyncio.wait_for(stop.wait(), timeout=60)
             gate_options = {'clock': lambda: 0.0, 'wait': wait_for_shared_stop}
-        gate = AsyncDispatchGate(deadline=time.time()+180, **gate_options)
+        class ObservedGate(AsyncDispatchGate):
+            async def dispatch(self, *, verify_reservation, send):
+                async def record_send():
+                    dispatched.append(True)
+                    return await send()
+                return await super().dispatch(verify_reservation=verify_reservation, send=record_send)
+        gate = ObservedGate(deadline=time.time()+180, **gate_options)
         c = ParallelSnapshotCoordinator(V4T1Runner(store),plan,queue,gate,
             admit=lambda w,i:True,stop_reason=lambda:None,fixture_mode=True,access_stop_scope='worker')
         c.add_work(work)
@@ -59,7 +69,9 @@ def test_fault_isolation_and_shared_writer_stop_in_real_windows(tmp_path, monkey
         result=asyncio.run(run())
         assert result['failures']
         if failure=='journal':
-            assert c.stopped and len(store.requests(plan['run_id']))==1
+            assert c.stopped == 'RESPONSE_JOURNAL_FAILURE'
+            assert len(dispatched) == 1
+            assert [row['request_id'] for row in store.requests(plan['run_id'])] == reservations_at_fault
             assert any('shared response writer unavailable' in r['traceback'] for r in result['failures'])
             assert queue.snapshot()['config'][0]=='JOURNAL_FAILURE'
         else:
