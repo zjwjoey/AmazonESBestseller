@@ -1,0 +1,19 @@
+{
+  "html": {
+    "B0015R6ZPQ": {
+      "section": "#pqv-description",
+      "saved_html_sha256": "021e5400ed60a8d3ae66cd899349c03f672bb3ab2746afac972f1750554419be"
+    },
+    "B01HXAADEW": {
+      "section": "#bookDescription_feature_div",
+      "saved_html_sha256": "c5d1f24b43c1ceef218bc314d1728058d0a961187cef1ab55f43b2686409061b"
+    },
+    "B0DQTVD3RC": {
+      "section": "#bookDescription_feature_div",
+      "saved_html_sha256": "0c54ae7aa3ea9b5e35035ab8185e22b967c5450bed59ee9fac31d7fe03b53f71"
+    }
+  },
+  "corrections": "交付文件/20261124/5200SKU_西语原文复查/复查修订_改动对照.csv",
+  "corrections_sha256": "b2dc9f5a91418e86025081b5ebbc9935233fe6513135b988835b3d7b18664e91",
+  "stage31_ledger_sha256": "038dc252429da31f90616ed697dc1738500961e2b0db9a929413484d389ba23f"
+}

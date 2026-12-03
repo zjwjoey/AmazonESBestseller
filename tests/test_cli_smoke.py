@@ -328,9 +328,15 @@ def test_select_quota_to_export_minimal_offline_vertical_path(tmp_path, monkeypa
     assert main(["audit-fields", "--products", str(products), "--details", str(details),
                  "--rankings", str(rankings), "--translations", str(translations),
                  "--out", str(closure)]) == 0
-    assert main(["export", "--products", str(products), "--details", str(details),
-                 "--rankings", str(rankings), "--translations", str(translations),
-                 "--out", str(workbook)]) == 0
+    export_args = ["export", "--products", str(products), "--details", str(details),
+                   "--rankings", str(rankings), "--translations", str(translations),
+                   "--out", str(workbook)]
+    with pytest.raises(SystemExit, match="--research-review-dir"):
+        main(export_args)
+    assert not workbook.exists()
+    assert main([*export_args, "--force"]) == 0
+    status = json.loads(workbook.with_suffix(".release_status.json").read_text(encoding="utf-8"))
+    assert status == {"formal_release": False, "label": "NOT_FOR_RELEASE"}
     saved = json.loads(products.read_text(encoding="utf-8"))
     assert [row["asin"] for row in saved] == asins
     assert all(row["product_details_zh"] for row in saved)

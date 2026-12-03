@@ -317,6 +317,13 @@ def execute_detail_plan(plan: Mapping, session, out_dir: str, *, collector: Call
         enriched = dict(outcome)
         enriched.update(candidate_provenance.get(_asin(outcome), {}))
         outcomes.append(enriched)
+    research_rows = {_asin(row): row for row in records if row.get("research_admission_batch")}
+    for outcome in outcomes:
+        row = research_rows.get(_asin(outcome))
+        if row and outcome["action"] in {"REPARSE_SAVED_HTML", "REUSE_VALID_CACHE"}:
+            directory = saved_html or row.get("saved_html_dir") or (root / "html")
+            if isinstance(directory, (str, Path)):
+                outcome["research_saved_html_dir"] = str(Path(directory).resolve())
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "_" + uuid.uuid4().hex[:8]
     run_root = root / "detail_runs" / run_id
     completed_count = sum(str(row.get("status") or "").upper() in {

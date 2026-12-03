@@ -293,6 +293,18 @@ def test_translation_residual_is_p1():
     assert row["classification"] == "TRANSLATION_INCOMPLETE"
 
 
+def test_compatibility_series_keeps_color_model_and_flags_remaining_spanish():
+    source = "TPU Funda para Kobo Libra Colour/Libra 2/Tolino Vision Color/Vision 6 eReader 7 Pulgadas"
+    product = _base_product(title_es_raw=source,
+                            title_zh="TPU 保护套适用于 Kobo Libra Colour/Libra 2/Tolino Vision Color/Vision 6 电子阅读器")
+    def residual(row):
+        return any(r["field"] == "title_zh" and r["classification"] == "TRANSLATION_INCOMPLETE"
+                   for r in audit_field_closure([row])["records"])
+
+    assert not residual(product)
+    assert residual(dict(product, title_zh=product["title_zh"] + " para usar en casa"))
+
+
 def test_five_sku_golden_fixture_covers_real_issue_shapes():
     fixture = Path(__file__).parent / "fixtures" / "field_closure_golden_5sku.json"
     products = json.loads(fixture.read_text(encoding="utf-8"))["products"]

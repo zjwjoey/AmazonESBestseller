@@ -508,3 +508,13 @@ must report partial results separately from failures.
 - Recovery and LIVE execution still require reviewed evidence, current Spain UI
   and access checks and the original task clock. Offline tests and a new local
   release do not authorize collection. See `docs/SNAPSHOT_FAULT_ALERTS.md`.
+
+## 35. Spanish source, Chinese semantic QA, and formal research delivery (2026-12-02)
+
+- Follow [the mandatory research release standard](docs/ES_ZH_RESEARCH_RELEASE_GATE.md)
+  for batch, incremental, historical replacement, and re-export work. Record
+  source admission, Chinese semantic acceptance, and workbook acceptance
+  separately for each ASIN.
+- Hold rows with unresolved product identity, current variation, or critical
+  purchase and use facts. Preserve verified facts and restrictions during
+  display cleanup. Read back the final workbook before claiming formal release.

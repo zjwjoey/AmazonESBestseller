@@ -1,0 +1,61 @@
+[
+  {
+    "record": {
+      "asin": "B0DQTVD3RC",
+      "resolved_asin": "B0DQTVD3RC",
+      "requested_asin": "B0DQTVD3RC",
+      "title_es_raw": "Timbre Inalámbrico Con Cámara, Videoportero Wifi, 70° Timbre De Cámara ángulo De Visión,1500mah Timbre Inalámbrico Exterior Impermeabl",
+      "selected_variation_raw": ""
+    },
+    "evidence": {
+      "source_html_sha256": "0c54ae7aa3ea9b5e35035ab8185e22b967c5450bed59ee9fac31d7fe03b53f71"
+    },
+    "field": "product_details_zh",
+    "bad": "颜色：棕色\n材质：聚酯纤维\n品牌：Vitalizart\n款式：经典\n场合：圣诞节\n图案：纯色\n制造商：Vitalizart\n商品数量：9\n包装数量：9\n推荐用途：礼品装饰、手工制作、节庆活动\n包装计价总长度：25.6 m\n原产国：中国\n顾客平均评分：4.6/5（42条评价）",
+    "corrected": "页面尺寸栏标注为 16 × 12 × 7 厘米。"
+  },
+  {
+    "record": {
+      "asin": "B0H1R15V7T",
+      "resolved_asin": "B0H1R15V7T",
+      "requested_asin": "B0H1R15V7T",
+      "title_es_raw": "Vitalizart Cinta Terciopelo Marrón 9 Rollos con 5 Etiquetas Regalo",
+      "selected_variation_raw": "Marrón"
+    },
+    "evidence": {
+      "source_html_sha256": "85d2353390cf987b9cc41c32b69d1b949cc18974f108bbdac72b98f834a6a816"
+    },
+    "field": "feature_bullets_zh",
+    "bad": "【12只收纳袋+1台无线泵】套装含12只可重复使用的真空收纳袋和1台紧凑型无线电泵，可快速抽出衣物和床品中的多余空气，无需使用传统吸尘器。\n【3种实用尺寸】含小号6只（40 x 54 cm）、中号4只（47 x 64 cm）、大号2只（54 x 74 cm），适合整理衣物、夹克、毯子等纺织品。\n【可充电4500 Pa气泵】无线泵吸力最高4500 Pa，配USB-C充电和紧凑设计，适用于家中、酒店和旅行。\n【双重封口与单向阀】双重封口和单向排气阀有助于密封并减少压缩后空气进入。关闭袋口，将泵放在阀门上抽气即可。\n【居家和旅行节省空间】适用于整理行李箱、衣柜及其他储物空间中的衣物；可压缩衣物和床品体积，适用于旅行、搬家及日常储存。",
+    "corrected": "套装含9卷丝绒带，总长25.6米，另附5张可折叠礼品标签，可手写留言。丝绒面料细密柔软，不易散边。不同款式的丝带可搭配用于礼品包装、冬季节庆装饰和手工制作。"
+  },
+  {
+    "record": {
+      "asin": "B0HDY433B5",
+      "resolved_asin": "B0HDY433B5",
+      "requested_asin": "B0HDY433B5",
+      "title_es_raw": "AIVOLT Soplador de Hojas 3 en 1 con 2 Batería de 20V 4,0 Ah",
+      "selected_variation_raw": ""
+    },
+    "evidence": {
+      "source_html_sha256": "57434ec94a72e469288f1a84a9d881c9685b0ad36673adc11836d2c3fdf120c1"
+    },
+    "field": "feature_bullets_zh",
+    "bad": "12节D型碱性电池，1.5 V。\n持久供电性能。\n适用于应急包、玩具或其他使用D型电池的设备。\n未使用时保质期最长3年。\n采用Amazon易开包装寄送。",
+    "corrected": "这款无线园艺设备可吹、吸和粉碎落叶，最高出风速度为257千米/小时，有4档可调。手柄角度可调，配肩带和吸风管滚轮。40升集叶袋可拆下收纳。原文标注配两块20 V、4.0 Ah锂电池。"
+  },
+  {
+    "record": {
+      "asin": "B0HJ84SRRY",
+      "resolved_asin": "B0HJ84SRRY",
+      "requested_asin": "B0HJ84SRRY",
+      "title_es_raw": "Linterna LED Táctica Recargable, 5000mAh Larga Autonomía, 30W Alto Lumen Ultrabrillante, 6 Modos Con Luz COB Lateral, Pantalla Digital, IP66, Carga Type-C, Camping, Senderismo, Emergencias",
+      "selected_variation_raw": ""
+    },
+    "evidence": {
+      "source_html_sha256": "73b8d95bf6576d0ea84324b8b1c2f126bd97dea7ab5dd1ee10c623e63d6504b0"
+    },
+    "field": "product_details_zh",
+    "bad": "品牌：OH YEAH；圣诞老人铝箔气球，带底座；尺寸110厘米；含纸吸管；西班牙制造；型号1。"
+  }
+]

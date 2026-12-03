@@ -155,6 +155,9 @@ _MODEL_CODE_LABELS = frozenset({
     "número de pieza del fabricante", "numero de pieza del fabricante",
     "manufacturer part number", "referencia del fabricante", "manufacturer reference",
 })
+_COMPATIBILITY_LIST = re.compile(r"(?i:\b(?:compatible con|para)\s+)"
+                                 r"([A-Za-z0-9][A-Za-z0-9 .+-]*(?:/\s*[A-Za-z0-9][A-Za-z0-9 .+-]*)+)")
+_MODEL_NAME_IN_LIST = re.compile(r"[A-Z][A-Za-z0-9.-]*(?: (?:[A-Z][A-Za-z0-9.-]*|[0-9]+)){1,3}")
 
 
 def _opaque_model_code(value: str) -> bool:
@@ -167,6 +170,12 @@ def _opaque_model_code(value: str) -> bool:
 def _translation_identity_values(source: Any, record: Mapping, detail: Mapping) -> list[str]:
     """Return identity values explicitly present in this record's source text."""
     values = []
+    for match in _COMPATIBILITY_LIST.finditer(str(source or "")):
+        # The last segment can run into ordinary descriptive prose. Interior
+        # names have a visible slash boundary and must have model-name casing.
+        values.extend(name for item in match[1].split("/")[:-1]
+                      if _MODEL_NAME_IN_LIST.fullmatch(name := item.strip())
+                      and any(not _SPANISH_MARKERS.fullmatch(word) for word in name.split()))
     for mapping in (record, detail):
         for key in ("brand_raw", "manufacturer_raw"):
             value = _text(mapping.get(key))

@@ -514,6 +514,64 @@ def cmd_detail_five_run(args) -> None:
     print(json.dumps(result, ensure_ascii=True))
 
 
+def cmd_detail_admission(args) -> None:
+    """Build the offline Spanish review ledger and the next bounded detail-plan slice."""
+    from .monitoring.detail_planner import validate_detail_plan, write_detail_plan
+    from .qa.detail_admission import build_admission, evidence_from_run, indexed
+    from .qa.research_release import fingerprint, review_rows
+
+    def rows(path):
+        if path and Path(path).suffix.lower() == ".jsonl":
+            with Path(path).open(encoding="utf-8-sig") as source:
+                return [json.loads(line) for line in source if line.strip()]
+        value = _load_json(path)
+        return value.get("records") if isinstance(value, dict) else value
+
+    try:
+        candidates = rows(args.candidates)
+        pool = indexed(candidates, "candidates")
+        batch_hash = fingerprint(candidates)
+        if args.previous_report:
+            previous = _load_json(args.previous_report)
+            if (not isinstance(previous, dict) or previous.get("candidate_pool_sha256") != batch_hash
+                    or previous.get("target") != args.target):
+                raise ValueError("DETAIL_ADMISSION_FROZEN_SCOPE_CHANGED")
+        plan = validate_detail_plan(_load_json(args.plan)) if args.plan else {"records": []}
+        if args.plan and not plan.get("plan_hash"):
+            raise ValueError("DETAIL_ADMISSION_HASHED_PLAN_REQUIRED")
+        evidence = indexed(rows(args.evidence), "evidence")
+        access_stopped = False
+        for directory in args.run_dir:
+            execution = read_json(Path(directory) / "detail_execution_manifest.json", {}) or {}
+            access_stopped |= bool(execution.get("access_stop"))
+            for reference in evidence_from_run(directory, pool.keys() - evidence.keys()):
+                evidence.setdefault(reference["asin"], reference)
+        receipt = _load_json(args.source_review) if args.source_review else None
+        reviews = review_rows(receipt) if receipt is not None else {}
+        result = build_admission(candidates, rows(args.products), list(evidence.values()), reviews,
+                                 target=args.target, window=args.window, plan_rows=plan["records"],
+                                 allow_network=not access_stopped)
+        out = Path(args.out_dir).resolve()
+        out.mkdir(parents=True, exist_ok=False)
+        products = result.pop("admitted_products")
+        if result["complete"]:
+            atomic_json(out / "translation_ready_products.json", products)
+        dispatch = result["dispatch_asins"]
+        if dispatch:
+            plan_index = indexed(list(plan["records"]), "detail_plan")
+            next_rows = [{**plan_index[asin], "research_admission_batch": batch_hash} for asin in dispatch]
+            write_detail_plan({"snapshot_id": plan.get("snapshot_id"), "records": next_rows,
+                               "summary": {"research_admission_batch": batch_hash, "total": len(next_rows)}},
+                              out / "next_detail_plan")
+        atomic_json(out / "detail_admission.json", {**result, "candidate_pool_sha256": batch_hash,
+                                                    "parent_detail_plan_sha256": plan.get("plan_hash")})
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc
+    print("详情准入：HTML 索引 %d，已解析 %d，已验收 %d/%d，活跃待审 %d，下一批 %d → %s" %
+          (result["html_indexed"], result["extracted"], result["admitted"], result["target"],
+           result["active_review_backlog"], len(dispatch), out))
+
+
 def cmd_detail_run(args, parser: argparse.ArgumentParser) -> None:
     """Execute only actions already present in a saved detail plan."""
     from .collection.detail_executor import NETWORK_ACTIONS, execute_detail_plan
@@ -529,6 +587,19 @@ def cmd_detail_run(args, parser: argparse.ArgumentParser) -> None:
                 "snapshot_id": next(iter(snapshot_ids), "")}
     else:
         plan = plan_records
+    research_batches = {row.get("research_admission_batch") for row in plan.get("records", [])}
+    research_batches.discard(None)
+    parser_version = args.parser_version
+    if research_batches:
+        if (not plan.get("plan_hash") or len(research_batches) != 1 or
+                any(not row.get("research_admission_batch") for row in plan["records"])):
+            parser.error("详情准入子计划必须保留哈希且属于同一批次")
+        from .monitoring.detail_planner import validate_detail_plan
+        try:
+            validate_detail_plan(plan)
+        except ValueError as exc:
+            parser.error(str(exc))
+        parser_version = "v2"
     pending = [row for row in plan.get("records", [])
                if row.get("detail_action") in NETWORK_ACTIONS]
     if args.offline and pending:
@@ -536,13 +607,13 @@ def cmd_detail_run(args, parser: argparse.ArgumentParser) -> None:
     if not pending:
         result = execute_detail_plan(plan, None, args.out_dir, offline=True,
                                      saved_html=args.html_dir or None,
-                                     parser_version=args.parser_version)
+                                     parser_version=parser_version)
     else:
         with BrowserSession(headless=not args.headful,
                             profile_dir=args.profile_dir or None) as session:
             result = execute_detail_plan(plan, session, args.out_dir, offline=bool(args.offline),
                                          saved_html=args.html_dir or None,
-                                         parser_version=args.parser_version)
+                                         parser_version=parser_version)
     print("detail run %s：取得详情 %d，未完成 %d，计划网络动作 %d → %s" %
           (result.get("execution_status", "UNKNOWN"), result.get("completed_count", 0),
            result.get("incomplete_count", 0), result["requested_count"],
@@ -1516,6 +1587,68 @@ def cmd_stable_research(args) -> None:
 
 # ---------- export（离线） ----------
 
+
+def cmd_research_review(args):
+    from .qa.research_release import (VERSION, file_sha256, fingerprint, load_review, require_source_review,
+                                      require_translation_review, source_requests,
+                                      translation_requests, verify_workbook_bundle)
+    from .translation.production import build_production_input
+
+    products = _load_json(args.products)
+    records = build_production_input(products)["records"]
+    directory = Path(args.review_dir)
+    if args.reuse_from:
+        from .qa.review_reuse import reuse_reviews, write_reused_reviews
+
+        if not args.translations or args.verify_source or args.workbooks or args.image_manifest:
+            raise SystemExit("--reuse-from 需要 --translations，并单独在新目录核验")
+        if directory.exists():
+            raise SystemExit("RESEARCH_REUSE_OUTPUT_EXISTS")
+        prior = Path(args.reuse_from)
+        translations = _load_json(args.translations)
+        try:
+            source, target, ledger = reuse_reviews(
+                records, translations, build_production_input(_load_json(str(prior / "products.json")))["records"],
+                _load_json(str(prior / "translations.json")), load_review(prior / "source_review.json"),
+                load_review(prior / "translation_review.json"))
+            write_reused_reviews(directory, products, translations, source, target, ledger)
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print("复用西语签核 %d 条，复用中西语签核 %d 条，共核验 %d 条。" % (len(source), len(target), len(ledger)))
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    result = {"version": VERSION, "records": source_requests(records)}
+    _save_json(result, str(directory / "source_review.template.json"))
+    try:
+        if args.verify_source or args.translations or args.workbooks:
+            source = require_source_review(records, load_review(directory / "source_review.json"))
+            print("西语准入证据通过，共 %d 条。" % len(source))
+        if args.translations:
+            translations = _load_json(args.translations)
+            packets = translation_requests(records, translations)
+            for packet in packets:
+                packet["source_review_binding"] = fingerprint(source[packet["asin"]])
+            _save_json({"version": VERSION, "records": packets},
+                       str(directory / "translation_review.template.json"))
+        if args.workbooks:
+            if not args.translations or not args.image_manifest:
+                raise ValueError("四表验收同时需要 --translations 和 --image-manifest")
+            protected = require_translation_review(
+                records, translations, source, load_review(directory / "translation_review.json"))
+            releases = [(Path(name), file_sha256(Path(name))) for name in args.workbooks]
+            verify_workbook_bundle(args.workbooks, source, protected,
+                                   _load_json(args.image_manifest))
+            if any(file_sha256(path) != digest for path, digest in releases):
+                raise ValueError("RESEARCH_WORKBOOK_CHANGED_DURING_REVIEW")
+            _save_json({"formal_release": True, "version": VERSION, "rows": len(source),
+                        "workbooks": [{"path": str(path), "sha256": digest} for path, digest in releases]},
+                       str(directory / "bundle_release_status.json"))
+            print("四表回读通过，共 %d 条。" % len(source))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print("研究验收模板已生成，共 %d 条。模板状态为待审。" % len(records))
+
+
 def cmd_export(args) -> None:
     """商品表 → Excel 工作簿（B3x 重写为新 3 表/26 列契约）。
 
@@ -1564,12 +1697,28 @@ def cmd_export(args) -> None:
     if args.prev_workbook:
         import openpyxl
         prev_workbook = openpyxl.load_workbook(args.prev_workbook)
-    wb = export_workbook(products, translations=translations,
-                         images_by_asin=images_by_asin,
-                         category_planning=category_planning,
-                         prev_workbook=prev_workbook, out_path=args.out,
-                         profile=getattr(args, "profile", "research"))
-    print("export 完成：%s（%s 条商品，%d 张表）" % (args.out, len(products), len(wb.sheetnames)))
+    options = dict(images_by_asin=images_by_asin, category_planning=category_planning,
+                   prev_workbook=prev_workbook, profile=getattr(args, "profile", "research"))
+    directory = getattr(args, "research_review_dir", "")
+    if not args.force and (directory or args.translations or any(row.get("title_zh") for row in products)):
+        if not directory:
+            raise SystemExit("正式中西语导出需要 --research-review-dir，使用 --force 生成验证稿")
+        from .qa.research_release import reviewed_workbook
+        from .translation.production import build_production_input
+        try:
+            wb = reviewed_workbook(build_production_input(products)["records"], translations or {},
+                                   directory, args.out, **options)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        formal_release = True
+    else:
+        wb = export_workbook(products, translations=translations, out_path=args.out, **options)
+        formal_release = False
+    status_path = Path(args.out).with_suffix(".release_status.json")
+    _save_json({"formal_release": formal_release,
+                "label": "PRODUCTION_RELEASE" if formal_release else "NOT_FOR_RELEASE"}, str(status_path))
+    print("export %s：%s（%s 条商品，%d 张表）" %
+          ("正式交付" if formal_release else "验证稿", args.out, len(products), len(wb.sheetnames)))
 
 
 # ---------- parser ----------
@@ -1670,13 +1819,26 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--out-dir", required=True, help="detail_plan.json/csv/summary 输出目录")
     dp.set_defaults(func=lambda a, p=dp: cmd_detail_plan(a, p))
 
+    admission = sub.add_parser("detail-admission", help="离线：详情西语准入、同类补位和下一批详情计划")
+    admission.add_argument("--candidates", required=True, help="冻结且按优先级排列的候选 JSON 或 JSONL")
+    admission.add_argument("--target", required=True, type=int, help="候选前 N 条确定类目配额")
+    admission.add_argument("--window", type=int, default=100, help="活跃待审和下一批派发的合计上限")
+    admission.add_argument("--plan", default="", help="已有带哈希的 detail-plan 全量池，切片沿用原动作")
+    admission.add_argument("--run-dir", action="append", default=[], help="读取 detail-run 落盘 HTML 和元数据，可重复")
+    admission.add_argument("--evidence", default="", help="已核对的历史 HTML 索引 JSON 或 JSONL")
+    admission.add_argument("--products", default="", help="待验西语产品派生数据 JSON 或 JSONL")
+    admission.add_argument("--source-review", default="", help="已签核的逐 ASIN 西语验收 JSON")
+    admission.add_argument("--previous-report", default="", help="上一轮账本，校验冻结候选和配额")
+    admission.add_argument("--out-dir", required=True, help="本轮新的输出目录")
+    admission.set_defaults(func=cmd_detail_admission)
+
     dr = sub.add_parser("detail-run", help="按已保存的 detail plan 执行明确网络动作")
     dr.add_argument("--plan", required=True, help="detail_plan.json 或包含 records 的 JSON")
     dr.add_argument("--out-dir", required=True)
     dr.add_argument("--headful", action="store_true")
     dr.add_argument("--profile-dir", default="")
     dr.add_argument("--html-dir", default="", help="REPARSE_SAVED_HTML 使用的详情 HTML 目录")
-    dr.add_argument("--offline", action="store_true",
+    dr.add_argument("--offline", action="store_true", default=argparse.SUPPRESS,
                     help="禁止网络动作；REPARSE/VERIFY/BLOCK/REUSE 仍可离线执行")
     dr.add_argument("--parser-version", choices=("v1", "v2"), default="v1",
                     help="详情解析契约；v2 保留变体/身份/重复属性证据（默认 v1）")
@@ -1866,6 +2028,7 @@ def build_parser() -> argparse.ArgumentParser:
     production_translation.add_argument("--category-planning", default="")
     production_translation.add_argument("--force", action="store_true")
     production_translation.add_argument("--debug-export", action="store_true")
+    production_translation.add_argument("--research-review-dir", default="")
     production_translation.add_argument(
         "--profile", choices=("research", "business", "task"), default="research",
     )
@@ -1974,9 +2137,20 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--pages-per-url", type=int, default=1)
     sr.set_defaults(func=cmd_stable_research)
 
+    review = sub.add_parser("research-review", help="离线：生成西语与中文语义验收模板")
+    review.add_argument("--products", required=True)
+    review.add_argument("--translations", default="")
+    review.add_argument("--review-dir", required=True)
+    review.add_argument("--reuse-from", default="", help="离线复验旧签核目录，按原数据与保存页核验并写入新目录")
+    review.add_argument("--verify-source", action="store_true")
+    review.add_argument("--workbooks", nargs=4, metavar=("ES_PLAIN", "ES_IMG", "ZH_PLAIN", "ZH_IMG"))
+    review.add_argument("--image-manifest", default="")
+    review.set_defaults(func=cmd_research_review)
+
     x = sub.add_parser("export", help="离线：商品表 → Excel")
     x.add_argument("--products", default=str(OUTPUTS / "products.json"))
     x.add_argument("--translations", default="")
+    x.add_argument("--research-review-dir", default="", help="正式交付所用西语及中文验收记录目录")
     x.add_argument("--details", default=DEFAULT_DETAILS,
                    help="详情 raw JSON（默认 outputs/details.json，用于字段闭环门禁）")
     x.add_argument("--rankings", default=DEFAULT_RANKINGS,
