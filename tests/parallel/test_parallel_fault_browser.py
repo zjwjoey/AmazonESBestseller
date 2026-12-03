@@ -37,7 +37,16 @@ def test_fault_isolation_and_shared_writer_stop_in_real_windows(tmp_path, monkey
             monkeypatch.setattr(store,'save_response',fail_write)
         queue = ParallelPageLedger(tmp_path/'queue.sqlite',run_id='TEST_ONLY',original_plan_sha256='hash',
                                    deadline=time.time()+180,page_budget=10)
-        c = ParallelSnapshotCoordinator(V4T1Runner(store),plan,queue,AsyncDispatchGate(deadline=time.time()+180),
+        gate_options = {}
+        if failure == 'journal':
+            # Exercise a shared journal fault while the next dispatch is
+            # waiting. A slow fixture browser can otherwise use up the real
+            # three-second interval before the first response arrives.
+            async def wait_for_shared_stop(_delay, stop):
+                await asyncio.wait_for(stop.wait(), timeout=60)
+            gate_options = {'clock': lambda: 0.0, 'wait': wait_for_shared_stop}
+        gate = AsyncDispatchGate(deadline=time.time()+180, **gate_options)
+        c = ParallelSnapshotCoordinator(V4T1Runner(store),plan,queue,gate,
             admit=lambda w,i:True,stop_reason=lambda:None,fixture_mode=True,access_stop_scope='worker')
         c.add_work(work)
         async def run():
